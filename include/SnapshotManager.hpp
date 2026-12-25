@@ -12,11 +12,12 @@ struct SnapshotEntry {
 
 using Snapshot = std::vector<SnapshotEntry>;
 
-enum class SnapshotStatus { Unchanged, Modified, Deleted, Added };
+enum class SnapshotStatus { Unchanged, Modified, Deleted, Added, Error };
 
 struct SnapshotChange {
     std::filesystem::path relativePath;
     SnapshotStatus status;
+    std::string diagnostic{};
 };
 
 class SnapshotManager {

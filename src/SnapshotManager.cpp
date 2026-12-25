@@ -152,21 +152,31 @@ void writeManifest(const fs::path& path, const Snapshot& snapshot)
     }
 }
 
-Snapshot scanAndHash(const fs::path& root, const fs::path& excludedManifest = {})
+enum class ScanErrors { Stop, Collect };
+
+struct SnapshotScan {
+    Snapshot files;
+    std::map<fs::path, std::string> errors;
+};
+
+SnapshotScan scanAndHash(const fs::path& root, ScanErrors mode, const fs::path& excludedManifest = {})
 {
+    SnapshotScan result;
     const auto scan = FileScanner{}.scan(root);
-    if (!scan.errors.empty()) {
-        const auto& failure = scan.errors.front();
+    for (const auto& failure : scan.errors) {
         const auto path = failure.relativePath.empty() ? root : root / failure.relativePath;
-        throw std::system_error(failure.code, "could not scan '" + path.generic_u8string() + "'");
+        const std::system_error error(failure.code, "could not scan '" + path.generic_u8string() + "'");
+        if (mode == ScanErrors::Stop || failure.relativePath.empty()) {
+            throw error;
+        }
+        result.errors.try_emplace(failure.relativePath, error.what());
     }
 
     // Resolve the root and manifest before comparing the manifest with scanned paths.
     const auto excludedPath = excludedManifest.empty() ? fs::path{} :
         fs::canonical(excludedManifest).lexically_relative(fs::canonical(root));
     const FileHasher hasher;
-    Snapshot snapshot;
-    snapshot.reserve(scan.files.size());
+    result.files.reserve(scan.files.size());
     for (const auto& relativePath : scan.files) {
         if (relativePath == excludedPath) {
             continue;
@@ -174,12 +184,16 @@ Snapshot scanAndHash(const fs::path& root, const fs::path& excludedManifest = {}
         const auto path = root / relativePath;
         try {
             auto hash = hasher.hashFile(path);
-            snapshot.push_back({relativePath, std::move(hash.sha256)});
+            result.files.push_back({relativePath, std::move(hash.sha256)});
         } catch (const std::runtime_error& failure) {
-            throw std::runtime_error("could not hash '" + path.generic_u8string() + "': " + failure.what());
+            const auto message = "could not hash '" + path.generic_u8string() + "': " + failure.what();
+            if (mode == ScanErrors::Stop) {
+                throw std::runtime_error(message);
+            }
+            result.errors.try_emplace(relativePath, message);
         }
     }
-    return snapshot;
+    return result;
 }
 
 } // namespace
@@ -199,9 +213,9 @@ std::size_t SnapshotManager::createSnapshot(const fs::path& root, const fs::path
         throw std::system_error(error, "could not inspect manifest '" + manifest.generic_u8string() + "'");
     }
 
-    const auto snapshot = scanAndHash(root);
-    writeManifest(manifest, snapshot);
-    return snapshot.size();
+    const auto snapshot = scanAndHash(root, ScanErrors::Stop);
+    writeManifest(manifest, snapshot.files);
+    return snapshot.files.size();
 }
 
 Snapshot SnapshotManager::loadSnapshot(const fs::path& manifest) const
@@ -268,7 +282,7 @@ std::vector<SnapshotChange> SnapshotManager::compareSnapshot(const fs::path& roo
                                                               const fs::path& manifest) const
 {
     auto previous = loadSnapshot(manifest);
-    const auto current = scanAndHash(root, manifest);
+    const auto current = scanAndHash(root, ScanErrors::Collect, manifest);
 
     std::map<fs::path, std::string> remaining;
     for (auto& entry : previous) {
@@ -276,8 +290,8 @@ std::vector<SnapshotChange> SnapshotManager::compareSnapshot(const fs::path& roo
     }
 
     std::vector<SnapshotChange> changes;
-    changes.reserve(current.size());
-    for (const auto& entry : current) {
+    changes.reserve(current.files.size() + current.errors.size());
+    for (const auto& entry : current.files) {
         const auto match = remaining.find(entry.relativePath);
         if (match == remaining.end()) {
             changes.push_back({entry.relativePath, SnapshotStatus::Added});
@@ -288,8 +302,23 @@ std::vector<SnapshotChange> SnapshotManager::compareSnapshot(const fs::path& roo
             remaining.erase(match);
         }
     }
+    for (const auto& error : current.errors) {
+        changes.push_back({error.first, SnapshotStatus::Error, error.second});
+        remaining.erase(error.first);
+    }
     for (const auto& entry : remaining) {
-        changes.push_back({entry.first, SnapshotStatus::Deleted});
+        auto failedParent = current.errors.end();
+        for (auto parent = entry.first.parent_path(); !parent.empty(); parent = parent.parent_path()) {
+            failedParent = current.errors.find(parent);
+            if (failedParent != current.errors.end()) {
+                break;
+            }
+        }
+        if (failedParent == current.errors.end()) {
+            changes.push_back({entry.first, SnapshotStatus::Deleted});
+        } else {
+            changes.push_back({entry.first, SnapshotStatus::Error, failedParent->second});
+        }
     }
 
     std::sort(changes.begin(), changes.end(), [](const SnapshotChange& left, const SnapshotChange& right) {
