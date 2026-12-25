@@ -7,9 +7,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -276,3 +281,42 @@ TEST_F(SnapshotManagerTest, RejectsAnInvalidRootOrManifestInsteadOfReportingChan
     EXPECT_THROW(manager.compareSnapshot(directory / "missing", valid), std::runtime_error);
     EXPECT_THROW(manager.compareSnapshot(directory, invalid), std::runtime_error);
 }
+
+#ifdef _WIN32
+TEST_F(SnapshotManagerTest, ReportsLockedFilesAndContinuesVerification)
+{
+    const auto root = directory / "source";
+    fs::create_directory(root);
+    const auto locked = writeFile("source/a-locked.txt", "abc");
+    writeFile("source/b-readable.txt", "abc");
+    const auto manifest = directory / "baseline.manifest";
+    ASSERT_EQ(manager.createSnapshot(root, manifest), 2u);
+    const auto baseline = readManifest(manifest);
+    const auto newLocked = writeFile("source/c-new-locked.txt", "abc");
+
+    const HANDLE first = CreateFileW(locked.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr);
+    ASSERT_NE(first, INVALID_HANDLE_VALUE);
+    const std::unique_ptr<void, decltype(&CloseHandle)> lock(first, CloseHandle);
+    const HANDLE second = CreateFileW(newLocked.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+    ASSERT_NE(second, INVALID_HANDLE_VALUE);
+    const std::unique_ptr<void, decltype(&CloseHandle)> newLock(second, CloseHandle);
+
+    const auto changes = manager.compareSnapshot(root, manifest);
+
+    ASSERT_EQ(changes.size(), 3u);
+    EXPECT_EQ(changes[0].relativePath, fs::path("a-locked.txt"));
+    EXPECT_EQ(changes[0].status, SnapshotStatus::Error);
+    EXPECT_NE(changes[0].diagnostic.find("could not hash"), std::string::npos);
+    EXPECT_EQ(changes[1].relativePath, fs::path("b-readable.txt"));
+    EXPECT_EQ(changes[1].status, SnapshotStatus::Unchanged);
+    EXPECT_EQ(changes[2].relativePath, fs::path("c-new-locked.txt"));
+    EXPECT_EQ(changes[2].status, SnapshotStatus::Error);
+    EXPECT_EQ(readManifest(manifest), baseline);
+
+    const auto newManifest = directory / "incomplete.manifest";
+    EXPECT_THROW(manager.createSnapshot(root, newManifest), std::runtime_error);
+    EXPECT_FALSE(fs::exists(newManifest));
+}
+#endif

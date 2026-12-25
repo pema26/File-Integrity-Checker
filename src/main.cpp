@@ -2,6 +2,7 @@
 #include "FileScanner.hpp"
 #include "SnapshotManager.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <iostream>
@@ -77,6 +78,7 @@ struct StatusCounts {
     std::size_t modified = 0;
     std::size_t deleted = 0;
     std::size_t added = 0;
+    std::size_t errors = 0;
 };
 
 const char* recordStatus(SnapshotStatus status, StatusCounts& counts)
@@ -94,6 +96,9 @@ const char* recordStatus(SnapshotStatus status, StatusCounts& counts)
     case SnapshotStatus::Added:
         ++counts.added;
         return "NEW";
+    case SnapshotStatus::Error:
+        ++counts.errors;
+        return "ERROR";
     }
     return "UNKNOWN";
 }
@@ -102,16 +107,31 @@ int compareSnapshot(const std::filesystem::path& root, const std::filesystem::pa
 {
     try {
         const auto changes = SnapshotManager{}.compareSnapshot(root, manifest);
+        if (!verify) {
+            const auto failure = std::find_if(changes.begin(), changes.end(), [](const SnapshotChange& change) {
+                return change.status == SnapshotStatus::Error;
+            });
+            if (failure != changes.end()) {
+                throw std::runtime_error(failure->diagnostic);
+            }
+        }
         StatusCounts counts;
         for (const auto& change : changes) {
             std::cout << '[' << recordStatus(change.status, counts) << "] "
-                      << change.relativePath.generic_u8string() << '\n';
+                      << change.relativePath.generic_u8string();
+            if (change.status == SnapshotStatus::Error) {
+                std::cout << ": " << change.diagnostic;
+            }
+            std::cout << '\n';
         }
         if (verify) {
             std::cout << "\nUnchanged: " << counts.unchanged
                       << "\nModified: " << counts.modified
                       << "\nDeleted: " << counts.deleted
-                      << "\nNew: " << counts.added << "\nErrors: 0\n";
+                      << "\nNew: " << counts.added << "\nErrors: " << counts.errors << '\n';
+            if (counts.errors != 0) {
+                return operationError;
+            }
             return counts.unchanged == changes.size() ? 0 : differencesFound;
         }
     } catch (const std::runtime_error& error) {

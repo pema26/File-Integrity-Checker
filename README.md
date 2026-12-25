@@ -57,12 +57,12 @@ The command reads an existing v1 manifest and prints the number of records. It d
 .\build\sha256\Debug\file_integrity_checker.exe verify .\examples --manifest .\build\example.manifest
 ```
 
-Each line contains `UNCHANGED`, `MODIFIED`, `DELETED` or `NEW` and a path relative to the supplied directory. The results are sorted by path and followed by totals. Verification reads the baseline and skips it if it is inside the scanned directory. A manifest, scan or hash error stops verification before it prints file statuses.
+Each line contains `UNCHANGED`, `MODIFIED`, `DELETED`, `NEW` or `ERROR` and a path relative to the supplied directory. The results are sorted by path and followed by totals. Verification reads the baseline and skips it if it is inside the scanned directory. If a file or subdirectory cannot be read, verification reports the error and keeps the results it can determine. Baseline files under an unreadable path are reported as `ERROR`. An invalid manifest or a root-level scan failure stops verification.
 
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The command succeeded. For `verify`, all recorded files matched and no new files were found. |
-| `1` | An operation failed, such as opening a manifest or hashing a file. |
+| `1` | An operation failed, such as opening a manifest or hashing a file. Verification errors take precedence over differences. |
 | `2` | The command arguments were invalid. |
 | `3` | Verification completed and found added, modified, or deleted files. |
 
