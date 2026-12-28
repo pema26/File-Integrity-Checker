@@ -2,6 +2,7 @@
 
 #include "FileHasher.hpp"
 #include "FileScanner.hpp"
+#include "ManifestAuthentication.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -107,15 +108,22 @@ SnapshotEntry parseEntry(std::string_view line)
     return {std::move(path), std::string(digest)};
 }
 
-void writeManifest(const fs::path& path, const Snapshot& snapshot)
+void writeManifest(const fs::path& path, const Snapshot& snapshot, const std::optional<manifest_auth::Key>& key)
 {
-    std::string contents(manifestHeader);
+    std::string contents(key ? manifest_auth::header : manifestHeader);
     contents += '\n';
     for (const auto& entry : snapshot) {
+        const auto encoded = encodePath(entry.relativePath);
+        if (key && contents.size() + entry.sha256.size() + encoded.size() + 2 > manifest_auth::maximumSize) {
+            throw std::runtime_error("authenticated manifest exceeds 64 MiB");
+        }
         contents += entry.sha256;
         contents += '\t';
-        contents += encodePath(entry.relativePath);
+        contents += encoded;
         contents += '\n';
+    }
+    if (key) {
+        key->appendTag(contents);
     }
 
     const std::string manifestName = "manifest '" + path.generic_u8string() + "'";
@@ -198,7 +206,13 @@ SnapshotScan scanAndHash(const fs::path& root, ScanErrors mode, const fs::path& 
 
 } // namespace
 
-std::size_t SnapshotManager::createSnapshot(const fs::path& root, const fs::path& manifest) const
+void SnapshotManager::generateKey(const fs::path& keyFile)
+{
+    manifest_auth::Key::generate(keyFile);
+}
+
+std::size_t SnapshotManager::createSnapshot(const fs::path& root, const fs::path& manifest,
+                                           const std::optional<fs::path>& keyFile) const
 {
     if (manifest.filename().empty()) {
         throw std::runtime_error("a manifest file path is required");
@@ -213,12 +227,18 @@ std::size_t SnapshotManager::createSnapshot(const fs::path& root, const fs::path
         throw std::system_error(error, "could not inspect manifest '" + manifest.generic_u8string() + "'");
     }
 
+    std::optional<manifest_auth::Key> key;
+    if (keyFile) {
+        key.emplace(root, *keyFile);
+    }
     const auto snapshot = scanAndHash(root, ScanErrors::Stop);
-    writeManifest(manifest, snapshot.files);
+    writeManifest(manifest, snapshot.files, key);
     return snapshot.files.size();
 }
 
-Snapshot SnapshotManager::loadSnapshot(const fs::path& manifest) const
+namespace {
+
+Snapshot readManifest(const fs::path& manifest, const std::optional<manifest_auth::Key>& key)
 {
     const std::string name = "manifest '" + manifest.generic_u8string() + "'";
     std::error_code error;
@@ -237,25 +257,14 @@ Snapshot SnapshotManager::loadSnapshot(const fs::path& manifest) const
 
     Snapshot snapshot;
     std::set<fs::path> paths;
-    std::string line;
-    std::size_t lineNumber = 0;
+    std::size_t lineNumber = 1;
     const auto invalid = [&](std::string_view reason) {
         return std::runtime_error("invalid " + name + " at line " +
                                   std::to_string(lineNumber) + ": " + std::string(reason));
     };
 
-    while (std::getline(input, line)) {
+    const auto addRecord = [&](std::string_view line) {
         ++lineNumber;
-        if (input.eof()) {
-            throw invalid("line must end with LF");
-        }
-        if (lineNumber == 1) {
-            if (line != manifestHeader) {
-                throw invalid("missing or unsupported version header");
-            }
-            continue;
-        }
-
         SnapshotEntry entry;
         try {
             entry = parseEntry(line);
@@ -266,22 +275,78 @@ Snapshot SnapshotManager::loadSnapshot(const fs::path& manifest) const
             throw invalid("duplicate relative path");
         }
         snapshot.push_back(std::move(entry));
+    };
+
+    if (key) {
+        // Authenticate and parse the same bytes. A second open could read a different file.
+        const auto size = fs::file_size(manifest);
+        if (size > manifest_auth::maximumSize) {
+            throw std::runtime_error("authenticated manifest exceeds 64 MiB");
+        }
+        std::string contents(static_cast<std::size_t>(size), '\0');
+        if (!input.read(contents.data(), static_cast<std::streamsize>(size)) ||
+            input.peek() != std::char_traits<char>::eof() || input.bad()) {
+            throw std::runtime_error("could not read " + name);
+        }
+        auto records = key->authenticatedRecords(contents);
+        while (!records.empty()) {
+            const auto end = records.find('\n');
+            if (end == std::string_view::npos) {
+                throw invalid("line must end with LF");
+            }
+            addRecord(records.substr(0, end));
+            records.remove_prefix(end + 1);
+        }
+        return snapshot;
+    }
+
+    std::string line;
+    if (!std::getline(input, line)) {
+        if (input.bad() || !input.eof()) {
+            throw std::runtime_error("could not read " + name);
+        }
+        throw invalid("missing version header");
+    }
+    if (input.eof()) {
+        throw invalid("line must end with LF");
+    }
+    if (line == manifest_auth::header) {
+        throw invalid("v2 requires verify with --manifest and --key-file");
+    }
+    if (line != manifestHeader) {
+        throw invalid("missing or unsupported version header");
+    }
+    while (std::getline(input, line)) {
+        if (input.eof()) {
+            ++lineNumber;
+            throw invalid("line must end with LF");
+        }
+        addRecord(line);
     }
 
     if (input.bad() || !input.eof()) {
         throw std::runtime_error("could not read " + name);
     }
-    if (lineNumber == 0) {
-        ++lineNumber;
-        throw invalid("missing version header");
-    }
     return snapshot;
 }
 
-std::vector<SnapshotChange> SnapshotManager::compareSnapshot(const fs::path& root,
-                                                              const fs::path& manifest) const
+} // namespace
+
+Snapshot SnapshotManager::loadSnapshot(const fs::path& manifest) const
 {
-    auto previous = loadSnapshot(manifest);
+    return readManifest(manifest, std::nullopt);
+}
+
+std::vector<SnapshotChange> SnapshotManager::compareSnapshot(const fs::path& root,
+                                                             const fs::path& manifest,
+                                                             const std::optional<fs::path>& keyFile) const
+{
+    std::optional<manifest_auth::Key> key;
+    if (keyFile) {
+        key.emplace(root, *keyFile);
+    }
+    auto previous = readManifest(manifest, key);
+    key.reset();
     const auto current = scanAndHash(root, ScanErrors::Collect, manifest);
 
     std::map<fs::path, std::string> remaining;

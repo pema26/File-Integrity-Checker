@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 
 namespace {
@@ -19,6 +20,9 @@ void printUsage(std::ostream& output)
 {
     output << "Usage: file_integrity_checker snapshot <directory> [--manifest <file>]\n"
            << "       file_integrity_checker verify <directory> [--manifest <file>]\n"
+           << "       file_integrity_checker keygen --key-file <file>\n"
+           << "       file_integrity_checker snapshot <directory> --manifest <file> --key-file <file>\n"
+           << "       file_integrity_checker verify <directory> --manifest <file> --key-file <file>\n"
            << "       file_integrity_checker --help | --version\n"
            << "       file_integrity_checker <file>\n"
            << "       file_integrity_checker --list <directory>\n"
@@ -47,11 +51,25 @@ int listFiles(const std::filesystem::path& root)
     return result.errors.empty() ? 0 : operationError;
 }
 
-int saveSnapshot(const std::filesystem::path& root, const std::filesystem::path& manifest)
+int generateKey(const std::filesystem::path& keyFile)
 {
     try {
-        const auto files = SnapshotManager{}.createSnapshot(root, manifest);
+        SnapshotManager::generateKey(keyFile);
+        std::cout << "Created a private authentication key file.\n";
+        return 0;
+    } catch (const std::runtime_error& error) {
+        std::cerr << "Error creating key: " << error.what() << '\n';
+        return operationError;
+    }
+}
+
+int saveSnapshot(const std::filesystem::path& root, const std::filesystem::path& manifest,
+                 const std::optional<std::filesystem::path>& keyFile = std::nullopt)
+{
+    try {
+        const auto files = SnapshotManager{}.createSnapshot(root, manifest, keyFile);
         std::cout << "Snapshot saved: " << manifest.generic_u8string() << '\n'
+                  << (keyFile ? "Manifest: authenticated (v2)\n" : "Manifest: unsigned (v1)\n")
                   << "Files recorded: " << files << '\n';
     } catch (const std::runtime_error& error) {
         std::cerr << "Error creating snapshot: " << error.what() << '\n';
@@ -103,10 +121,15 @@ const char* recordStatus(SnapshotStatus status, StatusCounts& counts)
     return "UNKNOWN";
 }
 
-int compareSnapshot(const std::filesystem::path& root, const std::filesystem::path& manifest, bool verify)
+int compareSnapshot(const std::filesystem::path& root, const std::filesystem::path& manifest, bool verify,
+                    const std::optional<std::filesystem::path>& keyFile = std::nullopt)
 {
     try {
-        const auto changes = SnapshotManager{}.compareSnapshot(root, manifest);
+        const auto changes = SnapshotManager{}.compareSnapshot(root, manifest, keyFile);
+        if (verify) {
+            std::cout << (keyFile ? "Baseline authentication: passed (v2)\n" :
+                                   "Baseline authentication: unsigned (v1)\n");
+        }
         if (!verify) {
             const auto failure = std::find_if(changes.begin(), changes.end(), [](const SnapshotChange& change) {
                 return change.status == SnapshotStatus::Error;
@@ -167,14 +190,42 @@ int main(int argc, char* argv[])
         return 0;
     }
 
+    if (argument == "keygen") {
+        if (argc == 4 && std::filesystem::path(argv[2]) == "--key-file") {
+            const std::filesystem::path keyFile{argv[3]};
+            if (!keyFile.empty() && !isOption(keyFile)) {
+                return generateKey(keyFile);
+            }
+        }
+        printUsage(std::cerr);
+        return usageError;
+    }
+
     if (argument == "snapshot" || argument == "verify") {
-        const bool hasCustomManifest = argc == 5 && std::filesystem::path(argv[3]) == "--manifest";
-        if (argc == 3 || hasCustomManifest) {
+        if (argc == 3 || argc == 5 || argc == 7) {
             const std::filesystem::path root{argv[2]};
-            const auto manifest = hasCustomManifest ? std::filesystem::path(argv[4]) :
-                                                      std::filesystem::path(defaultManifest);
-            if (!root.empty() && !manifest.empty() && !isOption(root) && !isOption(manifest)) {
-                return argument == "snapshot" ? saveSnapshot(root, manifest) : compareSnapshot(root, manifest, true);
+            std::filesystem::path manifest;
+            std::optional<std::filesystem::path> keyFile;
+            bool valid = !root.empty() && !isOption(root);
+            for (int index = 3; valid && index < argc; index += 2) {
+                const std::filesystem::path option{argv[index]};
+                const std::filesystem::path value{argv[index + 1]};
+                if (value.empty() || isOption(value)) {
+                    valid = false;
+                } else if (option == "--manifest" && manifest.empty()) {
+                    manifest = value;
+                } else if (option == "--key-file" && !keyFile) {
+                    keyFile = value;
+                } else {
+                    valid = false;
+                }
+            }
+            if (valid && (!keyFile || !manifest.empty())) {
+                if (manifest.empty()) {
+                    manifest = defaultManifest;
+                }
+                return argument == "snapshot" ? saveSnapshot(root, manifest, keyFile) :
+                                                compareSnapshot(root, manifest, true, keyFile);
             }
         }
         printUsage(std::cerr);
