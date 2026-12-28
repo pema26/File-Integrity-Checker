@@ -55,4 +55,10 @@ if(NOT contents STREQUAL expected)
     fail("Unexpected manifest contents:\n${contents}")
 endif()
 
+set(key "${scratch}/資料 key.key")
+set(authenticated "${scratch}/資料 authenticated.manifest")
+check_command("Created a private authentication key file" keygen --key-file "${key}")
+check_command("Manifest: authenticated" snapshot "${source}" --manifest "${authenticated}" --key-file "${key}")
+check_command("Baseline authentication: passed.*UNCHANGED.*資料[.]txt" verify "${source}"
+              --key-file "${key}" --manifest "${authenticated}")
 file(REMOVE_RECURSE "${scratch}")
