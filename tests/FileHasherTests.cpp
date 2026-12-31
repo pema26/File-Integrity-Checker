@@ -69,6 +69,15 @@ TEST_F(FileHasherTest, HashesThePartialBufferAfterAFullBuffer)
     EXPECT_EQ(result.bytesRead, 4097u);
 }
 
+TEST_F(FileHasherTest, HashesOneMillionBytesAcrossManyBufferReads)
+{
+    const auto path = writeFile("many-chunks.bin", std::string(1'000'000, 'a'));
+    const auto result = hasher.hashFile(path);
+
+    EXPECT_EQ(result.bytesRead, 1'000'000u);
+    EXPECT_EQ(result.sha256, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+}
+
 TEST_F(FileHasherTest, ReportsMissingFile)
 {
     EXPECT_THROW(hasher.hashFile(directory / "missing.bin"), std::runtime_error);

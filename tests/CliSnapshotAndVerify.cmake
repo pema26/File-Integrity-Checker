@@ -99,7 +99,14 @@ check_command(2 "^$" "^Usage:" verify "${source}" --manifest "${authenticated}" 
 check_command(2 "^$" "^Usage:" keygen --key-file)
 
 file(WRITE "${scratch}/${source}/b.txt" "old")
-check_command(3 "^Baseline authentication: passed [(]v2[)].*\\[MODIFIED\\] b[.]txt" "^$" verify "${source}" ${keyedArgs})
+file(REMOVE "${scratch}/${source}/d.txt")
+file(WRITE "${scratch}/${source}/e.txt" "new")
+string(CONCAT authenticatedChanges
+    "^Baseline authentication: passed [(]v2[)]\n"
+    "\\[UNCHANGED\\] a[.]txt\n\\[MODIFIED\\] b[.]txt\n"
+    "\\[UNCHANGED\\] custom baseline[.]manifest\n\\[DELETED\\] d[.]txt\n\\[NEW\\] e[.]txt\n\n"
+    "Unchanged: 2\nModified: 1\nDeleted: 1\nNew: 1\nErrors: 0\n$")
+check_command(3 "${authenticatedChanges}" "^$" verify "${source}" ${keyedArgs})
 file(READ "${scratch}/${authenticated}" contents)
 string(REPLACE "b.txt" "e.txt" modified "${contents}")
 # Keep the binary format's LF terminators on Windows so only the intended bytes change.

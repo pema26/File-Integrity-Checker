@@ -63,5 +63,15 @@ if(BUILD_TESTING)
             COMMAND ${CMAKE_COMMAND}
                 "-DCHECKER=$<TARGET_FILE:file_integrity_checker>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CliUnicodePaths.cmake")
+
+        foreach(scenario IN ITEMS Junction DeniedDirectory MixedVerification)
+            add_test(NAME Windows${scenario}
+                COMMAND powershell.exe -NoProfile -NonInteractive
+                    -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/WindowsFilesystem.ps1"
+                    -Checker "$<TARGET_FILE:file_integrity_checker>" -Scenario "${scenario}")
+            set_tests_properties(Windows${scenario} PROPERTIES
+                SKIP_REGULAR_EXPRESSION "^SKIP: "
+                TIMEOUT 60)
+        endforeach()
     endif()
 endif()

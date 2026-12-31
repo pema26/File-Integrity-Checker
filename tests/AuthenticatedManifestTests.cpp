@@ -160,6 +160,51 @@ TEST_F(AuthenticatedManifestTest, RejectsUnsignedAndAlteredManifests)
     EXPECT_EQ(manager.loadSnapshot(manifest).size(), 1u);
 }
 
+TEST_F(AuthenticatedManifestTest, RejectsInterruptedWritesEvenAtCompleteRecordBoundaries)
+{
+    writeFile("source/a.txt", "abc");
+    writeFile("source/b.txt", "abc");
+    ASSERT_EQ(manager.createSnapshot(root, manifest, key), 2u);
+    const auto complete = readBytes(manifest);
+    const auto firstRecord = complete.find("a.txt\n");
+    ASSERT_NE(firstRecord, std::string::npos);
+    const auto firstEnd = firstRecord + std::string_view("a.txt\n").size();
+    const auto trailer = complete.find(label);
+    ASSERT_NE(trailer, std::string::npos);
+
+    // Model the bytes left by an interrupted write without relying on process timing.
+    for (const auto length : {sizeof(header) - 1, firstEnd, firstEnd + 1, trailer, trailer + 14}) {
+        SCOPED_TRACE(length);
+        writeFile("source/baseline.manifest", complete.substr(0, length));
+        EXPECT_THROW(manager.compareSnapshot(root, manifest, key), std::runtime_error);
+    }
+
+    writeFile("source/baseline.manifest", complete);
+    EXPECT_EQ(manager.compareSnapshot(root, manifest, key).size(), 2u);
+}
+
+TEST_F(AuthenticatedManifestTest, ChecksAuthenticationBeforeParsingRecords)
+{
+    const auto record = std::string(digest) + "\t../outside.txt\n";
+    auto contents = expectedManifest(record);
+    writeFile("source/baseline.manifest", contents);
+    // A valid tag reaches path validation. A stale tag must fail before that validation.
+    try {
+        manager.compareSnapshot(root, manifest, key);
+        FAIL() << "Invalid path accepted";
+    } catch (const std::runtime_error& error) {
+        EXPECT_NE(std::string(error.what()).find("relative file path"), std::string::npos);
+    }
+    contents[sizeof(header) - 1] = '0';
+    writeFile("source/baseline.manifest", contents);
+    try {
+        manager.compareSnapshot(root, manifest, key);
+        FAIL() << "Altered manifest accepted";
+    } catch (const std::runtime_error& error) {
+        EXPECT_STREQ(error.what(), "manifest authentication failed");
+    }
+}
+
 TEST_F(AuthenticatedManifestTest, ValidTagsStillRequireSafeUniqueRecords)
 {
     const auto record = std::string(digest) + "\tdata.txt\n";
