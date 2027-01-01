@@ -1,0 +1,44 @@
+name: Windows build and tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 (MSVC)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies and configure CMake
+        run: |
+          $toolchain = Join-Path $env:VCPKG_INSTALLATION_ROOT 'scripts/buildsystems/vcpkg.cmake'
+          cmake -S . -B build/ci -G "Visual Studio 17 2022" -A x64 `
+            "-DCMAKE_TOOLCHAIN_FILE=$toolchain" -DVCPKG_TARGET_TRIPLET=x64-windows `
+            -DVCPKG_MANIFEST_INSTALL=ON -DBUILD_TESTING=ON
+
+      - name: Build Debug
+        run: cmake --build build/ci --config Debug --parallel 2
+
+      - name: Run Debug tests
+        run: ctest --test-dir build/ci -C Debug --output-on-failure --no-tests=error
+
+      - name: Build Release
+        run: cmake --build build/ci --config Release --parallel 2
+
+      - name: Run Release tests
+        run: ctest --test-dir build/ci -C Release --output-on-failure --no-tests=error
