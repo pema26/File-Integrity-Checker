@@ -97,7 +97,7 @@ function Test-MixedVerification {
     $null = Invoke-Checker 0 @('keygen', '--key-file', $key)
     $options = @($root, '--manifest', $manifest, '--key-file', $key)
     $null = Invoke-Checker 0 (@('snapshot') + $options)
-    $before = (Get-FileHash -LiteralPath $manifest).Hash
+    $before = [IO.File]::ReadAllBytes($manifest)
     [IO.File]::WriteAllText($changed, 'xyz')
     $handle = [IO.File]::Open($locked, 'Open', 'Read', 'None')
     try {
@@ -111,7 +111,10 @@ function Test-MixedVerification {
     }
     $report = Invoke-Checker 3 (@('verify') + $options)
     Assert-Output $report '\[UNCHANGED\] locked.txt'
-    if ((Get-FileHash -LiteralPath $manifest).Hash -ne $before) {
+    # Compare the exact bytes without relying on a PowerShell hashing module.
+    $after = [IO.File]::ReadAllBytes($manifest)
+    $comparer = [Collections.StructuralComparisons]::StructuralEqualityComparer
+    if (-not $comparer.Equals($before, $after)) {
         throw 'Verification changed the authenticated baseline'
     }
 }

@@ -97,3 +97,11 @@ Anyone with the key can produce a valid tag. HMAC protects manifest integrity an
 ```powershell
 ctest --test-dir build/sha256 -C Debug --output-on-failure
 ```
+
+The Windows filesystem tests use Windows PowerShell and NTFS. CTest reports symlink cases as skipped if the account lacks permission to create links.
+
+## Continuous integration
+
+[Windows build and tests](.github/workflows/windows.yml) runs on pull requests targeting `main` and pushes to `main`. On the Windows 2025 runner, CMake selects the default Visual Studio generator and uses the x64 vcpkg toolchain to install the dependencies from `vcpkg.json`. The job builds and tests Debug and Release.
+
+Open the **Checks** tab on a pull request to see which step failed. CTest prints failing test output and treats an empty test run as an error. Check the test summary for skipped cases.
